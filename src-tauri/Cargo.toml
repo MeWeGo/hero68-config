@@ -1,0 +1,30 @@
+[package]
+name = "hero68-config"
+version = "0.3.0"
+description = "Open desktop configurator for the AULA HERO 68 HE keyboard"
+authors = ["Ali Efe"]
+license = "MIT"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pure-Rust Windows backend: no C compile step, uses the same HID APIs Chrome's WebHID used.
+hidapi = { version = "2", default-features = false, features = ["windows-native"] }
+# WASAPI loopback: an input stream opened on an output device records what the PC is playing.
+cpal = "0.15"
+realfft = "3"
+# Reads the old Electron build's localStorage so saved macros carry over.
+rusty-leveldb = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

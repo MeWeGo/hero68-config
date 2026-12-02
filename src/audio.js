@@ -1,59 +1,45 @@
-// System-audio capture + spectrum analysis. Electron's main process answers getDisplayMedia with
-// WASAPI loopback audio, so this hears whatever the PC is playing without any extra program.
+// System-audio spectrum, computed in Rust (src-tauri/src/audio.rs: WASAPI loopback + FFT).
+// The backend emits "audio-frame" 30 times a second with 15 auto-levelled bands; that event is also
+// the rhythm engine's clock, so effects keep running while the window is minimised.
+
+import { invoke, listen } from "./tauri.js";
 
 export class AudioAnalyser {
   constructor() {
-    this.ctx = null;
-    this.stream = null;
-    this.analyser = null;
-    this.bins = null;
-    this.peak = 0.05; // auto-gain reference, adapts to the playback volume
+    this.latest = null;
+    this.onFrame = null; // called on every backend frame
+    this._unlisten = null;
   }
 
   get running() {
-    return !!this.analyser;
+    return !!this._unlisten;
   }
 
   async start() {
     if (this.running) return;
-    const stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
-    stream.getVideoTracks().forEach((t) => t.stop()); // only the audio is wanted
-    if (!stream.getAudioTracks().length) throw new Error("No system audio available to capture");
-    this.stream = stream;
-    this.ctx = new AudioContext();
-    this.analyser = this.ctx.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.5;
-    this.ctx.createMediaStreamSource(stream).connect(this.analyser);
-    this.bins = new Float32Array(this.analyser.frequencyBinCount);
+    this._unlisten = await listen("audio-frame", (e) => {
+      this.latest = e.payload;
+      this.onFrame?.();
+    });
+    try {
+      await invoke("audio_start");
+    } catch (err) {
+      this._unlisten();
+      this._unlisten = null;
+      throw new Error(String(err));
+    }
   }
 
   stop() {
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.ctx?.close();
-    this.ctx = this.stream = this.analyser = this.bins = null;
+    invoke("audio_stop").catch(() => {});
+    this._unlisten?.();
+    this._unlisten = null;
+    this.latest = null;
   }
 
-  // n log-spaced bands between 40 Hz and 14 kHz, each 0..1 after gain and auto-levelling.
+  // n bands (the backend sends 15), each 0..1 after the user's gain.
   bands(n, gain = 1) {
-    if (!this.running) return new Array(n).fill(0);
-    this.analyser.getFloatFrequencyData(this.bins); // dBFS per bin
-    const hzPerBin = this.ctx.sampleRate / this.analyser.fftSize;
-    const lo = Math.log(40), hi = Math.log(14000);
-    const out = [];
-    let max = 0;
-    for (let i = 0; i < n; i++) {
-      const a = Math.max(1, Math.floor(Math.exp(lo + ((hi - lo) * i) / n) / hzPerBin));
-      const b = Math.max(a + 1, Math.floor(Math.exp(lo + ((hi - lo) * (i + 1)) / n) / hzPerBin));
-      let sum = 0;
-      for (let k = a; k < b && k < this.bins.length; k++) sum += 10 ** (this.bins[k] / 20);
-      const v = (sum / (b - a)) * (1 + i * 0.35); // tilt up the highs, music is bass-heavy
-      out.push(v);
-      max = Math.max(max, v);
-    }
-    if (max < 1e-4) return out.fill(0); // silence gate, so auto-gain doesn't blow up the noise floor
-    // auto-gain: follow loud passages quickly, quiet ones slowly
-    this.peak = max > this.peak ? max : Math.max(0.002, this.peak * 0.995);
-    return out.map((v) => Math.min(1, (v / this.peak) * gain));
+    if (!this.latest) return new Array(n).fill(0);
+    return this.latest.slice(0, n).map((v) => Math.min(1, v * gain));
   }
 }

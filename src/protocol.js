@@ -1,10 +1,13 @@
-// AULA HERO 68 HE configuration protocol ("kb_by_v3_wired"), reimplemented over WebHID.
+// AULA HERO 68 HE configuration protocol ("kb_by_v3_wired"). Packets are built here; the Rust backend
+// (src-tauri/src/hid.rs) moves them over USB HID and matches replies.
 //
 // Transport: output/input report id 9 on the vendor collection (usage page 0xFF60), 63-byte payload.
 //   [0] command   [1] sub-command / layer   [2] 0   [3] packet count   [4] packet index
 //   [5] data length   [6..61] data   [62] checksum = 255 - (9 + sum([0..61])) % 256
 // Fetch commands have the high bit set (0x80+); the device answers with the same command byte.
 // Write commands are acknowledged by an echo of the command byte.
+
+import { invoke, listen } from "./tauri.js";
 
 export const VENDOR_ID = 0x372e;
 export const PRODUCT_ID = 0x103e;
@@ -23,7 +26,6 @@ export const POLLING_RATES = [
   { level: 4, hz: 8000 },
 ];
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const u16 = (v) => [(v >> 8) & 255, v & 255];
 const u32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
 const rd16 = (b, i) => (b[i] << 8) | b[i + 1];
@@ -31,29 +33,23 @@ const rd32 = (b, i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i 
 const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
 
 export class HeroKeyboard {
-  constructor(device) {
-    this.device = device;
-    this.waiters = new Set();
+  constructor() {
     this.lock = Promise.resolve();
     this.precision = 10; // micrometres per device distance unit, refreshed in init()
-    this.onUnsolicited = null;
-    device.addEventListener("inputreport", (e) => this._onReport(e));
+    this.onUnsolicited = null; // reports nobody asked for, e.g. the 0x94 calibration stream
+    this._unlisten = null;
   }
 
-  static async connect({ prompt = false } = {}) {
-    let devices = (await navigator.hid.getDevices()).filter(isConfigInterface);
-    if (!devices.length && prompt) {
-      devices = (
-        await navigator.hid.requestDevice({
-          filters: [{ vendorId: VENDOR_ID, productId: PRODUCT_ID, usagePage: USAGE_PAGE }],
-        })
-      ).filter(isConfigInterface);
+  static async connect() {
+    if (!(await invoke("hid_open"))) return null;
+    const kb = new HeroKeyboard();
+    kb._unlisten = await listen("hid-unsolicited", (e) => kb.onUnsolicited?.(e.payload));
+    try {
+      await kb.init();
+    } catch (err) {
+      await kb.close();
+      throw err;
     }
-    if (!devices.length) return null;
-    const dev = devices[0];
-    if (!dev.opened) await dev.open();
-    const kb = new HeroKeyboard(dev);
-    await kb.init();
     return kb;
   }
 
@@ -64,25 +60,14 @@ export class HeroKeyboard {
   }
 
   async close() {
+    this._unlisten?.();
+    this._unlisten = null;
     try {
-      await this.device.close();
+      await invoke("hid_close");
     } catch {}
   }
 
   // ---- transport ----------------------------------------------------------
-
-  _onReport(e) {
-    if (e.reportId !== REPORT_ID) return;
-    const bytes = Array.from(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength));
-    for (const w of this.waiters) {
-      if (w.match(bytes)) {
-        this.waiters.delete(w);
-        w.resolve(bytes);
-        return;
-      }
-    }
-    this.onUnsolicited?.(bytes);
-  }
 
   _build(header, data) {
     const p = new Array(LEN).fill(0);
@@ -95,32 +80,20 @@ export class HeroKeyboard {
     let sum = REPORT_ID;
     for (let i = 0; i < LEN - 1; i++) sum += p[i];
     p[LEN - 1] = 255 - (sum % 256);
-    return new Uint8Array(p);
+    return p;
   }
 
   // Serialised request/response. Resolves with the full 63-byte reply.
   // matchSub: also require the reply's sub-command byte to match (for commands that share a cmd byte
   // with unsolicited reports, e.g. 0x94 calibration).
   transact(header, data, { timeout = 400, retries = 4, matchSub = false } = {}) {
+    // Retries, reply matching and the per-attempt timeout run in Rust (hid_transact).
     const run = async () => {
-      const pkt = this._build(header, data);
-      const cmd = pkt[0];
-      const idx = pkt[4];
-      for (let attempt = 0; attempt <= retries; attempt++) {
-        const reply = new Promise((resolve) => {
-          const w = { match: (b) => b[0] === cmd && b[4] === idx && (!matchSub || b[1] === pkt[1]), resolve };
-          this.waiters.add(w);
-          setTimeout(() => {
-            if (this.waiters.delete(w)) resolve(null);
-          }, timeout);
-        });
-        // sendReport never settles if the device drops off the bus mid-write, so bound it too.
-        await Promise.race([this.device.sendReport(REPORT_ID, pkt), sleep(timeout)]);
-        const r = await reply;
-        if (r) return r;
-        await sleep(20);
+      try {
+        return await invoke("hid_transact", { packet: this._build(header, data), timeout, retries, matchSub });
+      } catch (err) {
+        throw new Error(String(err));
       }
-      throw new Error(`No reply to command 0x${cmd.toString(16)}`);
     };
     const p = this.lock.then(run, run);
     this.lock = p.catch(() => {});
@@ -385,7 +358,7 @@ export class HeroKeyboard {
     if (this._streaming) return; // drop the frame rather than queue behind a slow one
     this._streaming = true;
     try {
-      for (const p of packets) await this.device.sendReport(REPORT_ID, this._build(p));
+      await invoke("hid_stream", { packets: packets.map((p) => this._build(p)) });
     } catch {
     } finally {
       this._streaming = false;
@@ -474,12 +447,4 @@ export class HeroKeyboard {
     ]);
     for (const part of chunk(bytes, 48)) await this.transact([0x19, 0, 0, 1, 0], part, { timeout: 1000 });
   }
-}
-
-function isConfigInterface(d) {
-  return (
-    d.vendorId === VENDOR_ID &&
-    d.productId === PRODUCT_ID &&
-    d.collections.some((c) => c.usagePage === USAGE_PAGE)
-  );
 }

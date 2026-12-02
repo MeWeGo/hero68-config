@@ -6,6 +6,9 @@ import { MAIN_MODES, SIDE_MODES, MAIN_LIMITS, SIDE_LIMITS } from "./data/lightin
 import * as Macros from "./macros.js";
 import { initMacrosTab } from "./macros-ui.js";
 import { createPreview } from "./preview.js";
+import { listen, confirmDialog, saveTextFile, currentWindow, migrateLegacyStorage } from "./tauri.js";
+
+await migrateLegacyStorage(); // before anything below reads localStorage
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -287,7 +290,7 @@ function connect(prompt) {
 async function doConnect(prompt) {
   await guarded("Connecting…", async () => {
     if (state.kb) await state.kb.close();
-    state.kb = await HeroKeyboard.connect({ prompt });
+    state.kb = await HeroKeyboard.connect();
     if (!state.kb) {
       setConnected(false, "Not connected");
       if (prompt) toast("Keyboard not found — is it plugged in by USB?", true);
@@ -348,9 +351,11 @@ async function loadAll() {
 }
 
 $("#connect").addEventListener("click", () => connect(true));
-navigator.hid.addEventListener("connect", () => setTimeout(() => !state.kb && connect(false), 600));
-navigator.hid.addEventListener("disconnect", (e) => {
-  if (state.kb && e.device === state.kb.device) {
+// The backend watches USB: "hid-connect" when the board appears (also after a polling-rate change).
+listen("hid-connect", () => setTimeout(() => !state.kb && connect(false), 600));
+listen("hid-disconnect", () => {
+  if (state.kb) {
+    state.kb.close();
     state.kb = null;
     if (state.calib) stopCalibration();
     setConnected(false, "Disconnected");
@@ -510,10 +515,10 @@ $("#resetKey").addEventListener("click", () => {
   });
 });
 
-$("#resetLayer").addEventListener("click", () => {
+$("#resetLayer").addEventListener("click", async () => {
   if (!state.kb) return;
   const layer = state.layer;
-  if (!confirm(`Reset every key on the ${["Base", "Fn1", "Fn2"][layer]} layer to factory defaults?`)) return;
+  if (!(await confirmDialog(`Reset every key on the ${["Base", "Fn1", "Fn2"][layer]} layer to factory defaults?`))) return;
   guarded("Resetting layer…", async () => {
     await state.kb.resetLayer(layer);
     await new Promise((r) => setTimeout(r, 300));
@@ -940,7 +945,10 @@ $("#calibrate").addEventListener("click", () => {
     toast("Press every key all the way down, then let go");
   });
 });
-window.addEventListener("beforeunload", () => state.calib && state.kb?.calibrationStop());
+// Don't leave the board in calibration mode when the window closes.
+currentWindow().onCloseRequested(async () => {
+  if (state.calib) await state.kb?.calibrationStop().catch(() => {});
+});
 
 // ---- profile export / import ---------------------------------------------------
 
@@ -966,12 +974,8 @@ $("#exportProfile").addEventListener("click", () => {
       macros: state.macros,
     };
     for (let l = 0; l < 3; l++) data.advanced.push(mapOf((state.advanced[l] = await readAdvancedLayer(kb, l))));
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
-    a.download = `hero68-profile-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    toast("Profile exported");
+    const name = `hero68-profile-${new Date().toISOString().slice(0, 10)}.json`;
+    if (await saveTextFile(name, JSON.stringify(data, null, 1))) toast("Profile exported");
   });
 });
 
@@ -991,7 +995,7 @@ $("#importFile").addEventListener("change", async (e) => {
   } catch {
     return toast("That isn't a HERO 68 Config profile file", true);
   }
-  if (!confirm("Overwrite the current onboard profile with this file?")) return;
+  if (!(await confirmDialog("Overwrite the current onboard profile with this file?"))) return;
   const entries = (obj) => Object.entries(obj ?? {}).map(([k, v]) => [Number(k), v]);
   guarded("Importing profile…", async () => {
     const kb = state.kb;

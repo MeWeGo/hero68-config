@@ -21,6 +21,12 @@ jobs:
           node-version: 22
           cache: npm
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - run: npm ci
 
       # Keep the app version in sync with the tag, so v0.2.0 builds HERO68-Config-*-0.2.0.exe.
@@ -29,7 +35,16 @@ jobs:
         shell: bash
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
-      - run: npx electron-builder --win --publish never
+      - run: npx tauri build
+
+      # Stage the NSIS installer and portable binary under dist/ with consistent versioned filenames.
+      - name: Stage release executables
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/nsis/*-setup.exe "dist/HERO68-Config-Setup-${VERSION}.exe"
+          cp src-tauri/target/release/hero68-config.exe "dist/HERO68-Config-Portable-${VERSION}.exe"
 
       - uses: actions/upload-artifact@v5
         with:

@@ -225,7 +225,6 @@ export class RhythmEngine {
     this.tick = 0;
     this.hue = 0;
     this.decay = 0.74;
-    this._timer = null;
     this._levels = new Array(COLS).fill(0);
     this._bassAvg = 0;
     this._lastBeat = 0;
@@ -241,12 +240,12 @@ export class RhythmEngine {
     if (!this.audio.running) await this.audio.start();
     this.effect = id;
     this._state = {};
-    this._timer ??= setInterval(() => this._frame(), 1000 / FPS);
+    // the backend's audio frames (FPS per second) are the clock, so minimising the window can't slow it
+    this.audio.onFrame = () => this._frame();
   }
 
   stop() {
-    clearInterval(this._timer);
-    this._timer = null;
+    this.audio.onFrame = null;
     this.effect = "off";
     this.audio.stop();
     this.onFrame(null);

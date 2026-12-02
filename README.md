@@ -3,7 +3,7 @@
 An open desktop configurator for the **AULA HERO 68 HE** (Hall-effect, wired) keyboard. It replaces the
 WebHID site at hero.aulastar.com, which only runs in Chrome/Edge.
 
-Built with Electron + WebHID: no drivers, no native modules, no browser needed.
+Built with Tauri v2 (WebView2 + Rust USB HID): no drivers, no browser needed.
 
 > Unofficial project, not affiliated with or endorsed by AULA. Use at your own risk.
 
@@ -14,15 +14,24 @@ Grab the latest build from [Releases](https://github.com/MeWeGo/hero68-config/re
 - **HERO68-Config-Portable-x.y.z.exe**: just run it, nothing gets installed.
 - **HERO68-Config-Setup-x.y.z.exe**: installer with a Start-menu shortcut.
 
+The portable exe needs WebView2, which is preinstalled on current Windows.
+
 Plug the keyboard in by USB and click **Connect** once. After that the app connects automatically.
 Windows SmartScreen may warn because the exe isn't code-signed. Click *More info → Run anyway*.
 
 ## Build from source
 
+Requires:
+
+- Node 22+
+- Rust (stable, via `rustup`)
+- Visual Studio Build Tools with the **Desktop development with C++** workload
+- WebView2 runtime (already on Windows 10/11)
+
 ```bash
 npm install
 npm start       # run in dev
-npm run dist    # build the Windows installer + portable exe into dist/
+npm run dist    # build into src-tauri/target/release (NSIS installer under bundle/nsis)
 ```
 
 ## Releasing
@@ -50,11 +59,13 @@ named after the tag.
 | Settings | Polling rate (125 Hz – 8 kHz), Win-key lock, Mac mode, auto-calibration, debounce, guided switch calibration, profile export/import (JSON), device info. |
 | Header | Switch between onboard profiles P1–P3. |
 
-**Music rhythm** is built in. Unlike the AULA website, it needs no `HEROMusicServe.exe`. The app captures
-system audio itself (WASAPI loopback), analyses it, and streams frames to the keyboard at 30 fps. It uses
-about 1% CPU, and only while an effect is running.
+**Music rhythm** is built in. Unlike the AULA website, it needs no `HEROMusicServe.exe`. The Rust backend
+captures system audio via WASAPI loopback (`cpal`), runs the FFT, and drives the 30 fps frame clock so
+effects keep running while the window is minimised.
 
 Macros are stored in the app (and in profile exports), because the keyboard has no command to read them back.
+Upgrading from the old Electron build keeps them: on first start the app copies its saved macros and
+music-rhythm settings over.
 There's no sleep timer: the official configurator doesn't offer one for this wired magnetic board either.
 
 ## Protocol (reverse engineered)

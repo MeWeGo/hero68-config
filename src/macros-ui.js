@@ -1,4 +1,5 @@
 // Macros tab UI: macro list, recorder, event editor and key binding. Drafted by Gemini 3.8 Flash, reviewed in Claude Code.
+import { confirmDialog } from "./tauri.js";
 let current = 0;
 
 export function initMacrosTab(ctx) {
@@ -257,7 +258,7 @@ export function initMacrosTab(ctx) {
   $("#macroDelete").addEventListener("click", async () => {
     const m = state.macros[current];
     if (!m) return;
-    if (!confirm(`Delete macro "${m.name}"?`)) return;
+    if (!(await confirmDialog(`Delete macro "${m.name}"?`))) return;
     if (recording) stopRecording();
     state.macros.splice(current, 1);
     if (current >= state.macros.length) {
